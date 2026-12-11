@@ -25,13 +25,15 @@ private:
 
     Processor& proc;
     int band = -1;
-    juce::Slider freq, gain, q, slope;
-    juce::Label freqL, gainL, qL, slopeL;
+    juce::Slider freq, gain, q, slope, thr, range, atk, rel;
+    juce::Label freqL, gainL, qL, slopeL, thrL, rangeL, atkL, relL;
     juce::ComboBox shape, place;
-    juce::TextButton power { "ON" }, del { "X" };
-    std::unique_ptr<SA> freqA, gainA, qA, slopeA;
+    juce::TextButton power { "ON" }, del { "X" }, dyn { "DYNAMIC" };
+    std::unique_ptr<SA> freqA, gainA, qA, slopeA, thrA, rangeA, atkA, relA;
     std::unique_ptr<CA> shapeA, placeA;
-    std::unique_ptr<BA> powerA;
-    int lastShape = -1;
+    std::unique_ptr<BA> powerA, dynA;
+    int lastShape = -1, lastDyn = -1;
+public:
+    static constexpr int kHeight = 178;
 };
 } // namespace kq

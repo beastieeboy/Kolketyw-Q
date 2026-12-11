@@ -150,12 +150,13 @@ static void snapshot (const juce::String& path)
     struct B { int b; Shape s; float f, g, q, sl; };
     const B bands[] = { { 0, Shape::LowCut, 35, 0, 1, 24 }, { 1, Shape::LowShelf, 110, 3.5f, 1, 12 }, { 2, Shape::Bell, 320, -4.0f, 2.5f, 12 },
                         { 3, Shape::Bell, 2400, 2.5f, 1.2f, 12 }, { 4, Shape::Notch, 5200, 0, 8, 12 }, { 5, Shape::HighShelf, 11000, 4.0f, 0.8f, 12 },
-                        { 6, Shape::HighCut, 19000, 0, 1, 12 } };
+                        { 6, Shape::HighCut, 19000, 0, 1, 12 }, { 7, Shape::AllPass, 700, 0, 1, 12 } };
     for (auto& b : bands)
     {
         setP (p, id::used (b.b), 1); setP (p, id::shape (b.b), (float) (int) b.s); setP (p, id::freq (b.b), b.f);
         setP (p, id::gain (b.b), b.g); setP (p, id::q (b.b), b.q); setP (p, id::slope (b.b), b.sl);
     }
+    setP (p, id::dynOn (3), 1); setP (p, id::dynRange (3), -5.0f); setP (p, id::dynThr (3), -50.0f);
     // feed pink-ish noise so the analyser has content
     juce::AudioBuffer<float> buf (2, 256); juce::MidiBuffer m;
     std::mt19937 rng (5); std::normal_distribution<float> nd (0, 0.05f);

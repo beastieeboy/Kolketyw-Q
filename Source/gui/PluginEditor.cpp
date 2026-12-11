@@ -100,7 +100,7 @@ void Editor::resized()
 void Editor::layoutPanel()
 {
     const auto g = graph.getBounds();
-    const int w = juce::jmin (620, g.getWidth() - 20), h = 104;
+    const int w = juce::jmin (640, g.getWidth() - 20), h = BandPanel::kHeight;
     panel.setBounds (g.getCentreX() - w / 2, g.getBottom() - h - 24, w, h);
 }
 } // namespace kq

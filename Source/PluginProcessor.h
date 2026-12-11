@@ -38,6 +38,8 @@ struct BandParams
     std::atomic<float>* used = nullptr; std::atomic<float>* enabled = nullptr;
     std::atomic<float>* freq = nullptr; std::atomic<float>* gain = nullptr; std::atomic<float>* q = nullptr;
     std::atomic<float>* shape = nullptr; std::atomic<float>* slope = nullptr; std::atomic<float>* place = nullptr;
+    std::atomic<float>* dyn = nullptr; std::atomic<float>* dthr = nullptr; std::atomic<float>* drange = nullptr;
+    std::atomic<float>* datk = nullptr; std::atomic<float>* drel = nullptr;
 };
 
 class Processor : public juce::AudioProcessor
@@ -74,6 +76,10 @@ public:
     bool bandActive (int b) const;
     Placement bandPlacement (int b) const;
 
+    bool bandDynamic (int b) const;
+    /** Current dynamic amount 0..1 per band (for the editor). */
+    std::array<std::atomic<float>, kNumBands> dynAmount {};
+
     juce::AudioProcessorValueTreeState apvts;
     AnalyserFifo preFifo, postFifo;
     std::atomic<double> currentSampleRate { 48000.0 };
@@ -89,7 +95,13 @@ private:
         bool wasActive = false, designed = false;
         Placement place = Placement::Stereo;
         double z[2][kMaxSections][2] {};
-        void reset() { std::memset (z, 0, sizeof (z)); }
+        // dynamics
+        bool dynamic = false;
+        BandSettings dynSettings;
+        SectionList dynTarget;               // design at gain + range
+        Biquad det;                          // detector band pass
+        double detZ[2] {}, env = 0, atkC = 0, relC = 0, thrDb = -24, rangeDb = -6;
+        void reset() { std::memset (z, 0, sizeof (z)); detZ[0] = detZ[1] = 0; env = 0; }
     };
 
     std::array<BandParams, kNumBands> bp;
@@ -97,6 +109,7 @@ private:
     std::array<BandState, kNumBands> bands;
     juce::AudioBuffer<double> work;
     std::vector<float> scratch;
+    std::vector<double> amt;
     double fs = 48000.0;
     double lastOutGain = 1.0;
 

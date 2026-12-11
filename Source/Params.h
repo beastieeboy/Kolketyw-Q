@@ -25,6 +25,7 @@ inline bool shapeHasGain (Shape s)
 {
     return s == Shape::Bell || s == Shape::LowShelf || s == Shape::HighShelf || s == Shape::TiltShelf || s == Shape::FlatTilt;
 }
+inline bool shapeHasDynamics (Shape s) { return shapeHasGain (s); }
 inline bool shapeHasSlope (Shape s)
 {
     return s == Shape::LowCut || s == Shape::HighCut || s == Shape::Notch || s == Shape::BandPass;
@@ -41,6 +42,11 @@ inline juce::String q (int b)         { return band (b, "q"); }
 inline juce::String shape (int b)     { return band (b, "shape"); }
 inline juce::String slope (int b)     { return band (b, "slope"); }
 inline juce::String placement (int b) { return band (b, "place"); }
+inline juce::String dynOn (int b)     { return band (b, "dyn"); }
+inline juce::String dynThr (int b)    { return band (b, "dthr"); }
+inline juce::String dynRange (int b)  { return band (b, "drange"); }
+inline juce::String dynAtk (int b)    { return band (b, "datk"); }
+inline juce::String dynRel (int b)    { return band (b, "drel"); }
 inline const char* outGain   = "out_gain";
 inline const char* gainScale = "gain_scale";
 inline const char* bypass    = "bypass";
@@ -84,6 +90,20 @@ inline juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
                         AudioParameterFloatAttributes().withLabel ("dB/oct")
                             .withStringFromValueFunction ([] (float v, int) { return String (v, 1) + " dB/oct"; })));
         grp->addChild (std::make_unique<AudioParameterChoice> (ParameterID { id::placement (b), 1 }, pre + "Stereo Placement", placementNames(), 0));
+        auto msRange = [] (float lo, float hi, float centre) { NormalisableRange<float> r (lo, hi); r.setSkewForCentre (centre); return r; };
+        grp->addChild (std::make_unique<AudioParameterBool> (ParameterID { id::dynOn (b), 1 }, pre + "Dynamic", false));
+        grp->addChild (std::make_unique<AudioParameterFloat> (ParameterID { id::dynThr (b), 1 }, pre + "Threshold", NormalisableRange<float> (-60.0f, 0.0f, 0.1f), -24.0f,
+                        AudioParameterFloatAttributes().withLabel ("dB")
+                            .withStringFromValueFunction ([] (float v, int) { return String (v, 1) + " dB"; })));
+        grp->addChild (std::make_unique<AudioParameterFloat> (ParameterID { id::dynRange (b), 1 }, pre + "Dynamic Range", NormalisableRange<float> (-30.0f, 30.0f, 0.01f), -6.0f,
+                        AudioParameterFloatAttributes().withLabel ("dB")
+                            .withStringFromValueFunction ([] (float v, int) { return (v > 0.0f ? "+" : "") + String (v, 1) + " dB"; })));
+        grp->addChild (std::make_unique<AudioParameterFloat> (ParameterID { id::dynAtk (b), 1 }, pre + "Attack", msRange (0.1f, 500.0f, 10.0f), 5.0f,
+                        AudioParameterFloatAttributes().withLabel ("ms")
+                            .withStringFromValueFunction ([] (float v, int) { return String (v, v < 10.0f ? 1 : 0) + " ms"; })));
+        grp->addChild (std::make_unique<AudioParameterFloat> (ParameterID { id::dynRel (b), 1 }, pre + "Release", msRange (1.0f, 5000.0f, 150.0f), 100.0f,
+                        AudioParameterFloatAttributes().withLabel ("ms")
+                            .withStringFromValueFunction ([] (float v, int) { return String (v, 0) + " ms"; })));
         layout.add (std::move (grp));
     }
     layout.add (std::make_unique<AudioParameterFloat> (ParameterID { id::outGain, 1 }, "Output Gain", NormalisableRange<float> (-36.0f, 36.0f), 0.0f,

@@ -22,6 +22,12 @@ BandPanel::BandPanel (Processor& p) : proc (p)
     setupKnob (gain, gainL, "GAIN");
     setupKnob (q, qL, "Q");
     setupKnob (slope, slopeL, "SLOPE");
+    setupKnob (thr, thrL, "THRESHOLD");
+    setupKnob (range, rangeL, "RANGE");
+    setupKnob (atk, atkL, "ATTACK");
+    setupKnob (rel, relL, "RELEASE");
+    dyn.setClickingTogglesState (true);
+    addAndMakeVisible (dyn);
     shape.addItemList (shapeNames(), 1);
     place.addItemList (placementNames(), 1);
     addAndMakeVisible (shape);
@@ -37,6 +43,7 @@ BandPanel::BandPanel (Processor& p) : proc (p)
 void BandPanel::setBand (int b)
 {
     freqA.reset(); gainA.reset(); qA.reset(); slopeA.reset(); shapeA.reset(); placeA.reset(); powerA.reset();
+    thrA.reset(); rangeA.reset(); atkA.reset(); relA.reset(); dynA.reset();
     band = b;
     if (b < 0) { setVisible (false); return; }
     auto& s = proc.apvts;
@@ -47,6 +54,12 @@ void BandPanel::setBand (int b)
     shapeA = std::make_unique<CA> (s, id::shape (b), shape);
     placeA = std::make_unique<CA> (s, id::placement (b), place);
     powerA = std::make_unique<BA> (s, id::enabled (b), power);
+    thrA = std::make_unique<SA> (s, id::dynThr (b), thr);
+    rangeA = std::make_unique<SA> (s, id::dynRange (b), range);
+    atkA = std::make_unique<SA> (s, id::dynAtk (b), atk);
+    relA = std::make_unique<SA> (s, id::dynRel (b), rel);
+    dynA = std::make_unique<BA> (s, id::dynOn (b), dyn);
+    lastDyn = -1;
     lastShape = -1;
     updateVisibility();
     setVisible (true);
@@ -58,8 +71,16 @@ void BandPanel::timerCallback() { if (band >= 0) updateVisibility(); }
 void BandPanel::updateVisibility()
 {
     const int sh = shape.getSelectedId() - 1;
-    if (sh == lastShape) return;
-    lastShape = sh;
+    const int dy = dyn.getToggleState() ? 1 : 0;
+    if (sh == lastShape && dy == lastDyn) return;
+    lastShape = sh; lastDyn = dy;
+    const bool canDyn = shapeHasDynamics ((Shape) juce::jmax (0, sh));
+    dyn.setEnabled (canDyn);
+    for (auto* k : { &thr, &range, &atk, &rel })
+    {
+        k->setEnabled (canDyn && dy == 1);
+        k->setAlpha (canDyn && dy == 1 ? 1.0f : 0.3f);
+    }
     const auto s = (Shape) juce::jmax (0, sh);
     gain.setEnabled (shapeHasGain (s));
     gain.setAlpha (shapeHasGain (s) ? 1.0f : 0.3f);
@@ -91,6 +112,8 @@ void BandPanel::resized()
     shape.setBounds (left.removeFromTop (24));
     left.removeFromTop (6);
     place.setBounds (left.removeFromTop (24));
+    left.removeFromTop (30);
+    dyn.setBounds (left.removeFromTop (26));
 
     auto right = r.removeFromRight (40);
     power.setBounds (right.removeFromTop (30).reduced (2));
@@ -99,9 +122,16 @@ void BandPanel::resized()
 
     r.removeFromLeft (8);
     const int kw = r.getWidth() / 4;
+    auto row2 = r.removeFromBottom (r.getHeight() / 2);
     for (auto [s, l] : { std::pair { &freq, &freqL }, { &gain, &gainL }, { &q, &qL }, { &slope, &slopeL } })
     {
         auto c = r.removeFromLeft (kw);
+        l->setBounds (c.removeFromTop (14));
+        s->setBounds (c);
+    }
+    for (auto [s, l] : { std::pair { &thr, &thrL }, { &range, &rangeL }, { &atk, &atkL }, { &rel, &relL } })
+    {
+        auto c = row2.removeFromLeft (kw);
         l->setBounds (c.removeFromTop (14));
         s->setBounds (c);
     }

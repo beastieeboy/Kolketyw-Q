@@ -27,6 +27,8 @@ void EqGraph::resized()
     const auto w = (size_t) juce::jmax (1, getWidth());
     totalDb.assign (w, 0.0f);
     for (auto& v : bandDb) v.assign (w, 0.0f);
+    for (auto& v : bandRangeDb) v.assign (w, 0.0f);
+    for (auto& v : bandPhase) v.assign (w, 0.0f);
     preDisplay.assign (w, kAnaMin);
     postDisplay.assign (w, kAnaMin);
     computeCurves();
@@ -56,6 +58,7 @@ void EqGraph::computeCurves()
     const int w = getWidth();
     if (w <= 0 || (int) totalDb.size() != w) return;
     const double fs = proc.currentSampleRate.load();
+    const double nyq = fs * 0.5;
     std::fill (totalDb.begin(), totalDb.end(), 0.0f);
     for (int b = 0; b < kNumBands; ++b)
     {
@@ -64,14 +67,43 @@ void EqGraph::computeCurves()
         if (! used) continue;
         const auto s = proc.readBand (b);
         const auto sec = designBand (s, fs);
+        const bool dyn = proc.bandDynamic (b);
+        const bool ap = s.shape == Shape::AllPass;
+        bandDyn[(size_t) b] = dyn;
+        bandAllPass[(size_t) b] = ap;
+        SectionList hi, live = sec;
+        if (dyn)
+        {
+            BandSettings ds = s;
+            ds.gainDb = juce::jlimit (-60.0, 60.0, s.gainDb + proc.apvts.getRawParameterValue (id::dynRange (b))->load()
+                                                    * proc.apvts.getRawParameterValue (id::gainScale)->load() / 100.0);
+            hi = designBand (ds, fs);
+            const double m = proc.dynAmount[(size_t) b].load();
+            if (hi.count == sec.count)
+                for (int k = 0; k < sec.count; ++k)
+                {
+                    auto& L = live.s[(size_t) k]; const auto& H = hi.s[(size_t) k];
+                    L.b0 += m * (H.b0 - L.b0); L.b1 += m * (H.b1 - L.b1); L.b2 += m * (H.b2 - L.b2);
+                    L.a1 += m * (H.a1 - L.a1); L.a2 += m * (H.a2 - L.a2);
+                }
+        }
         auto& v = bandDb[(size_t) b];
+        auto& vr = bandRangeDb[(size_t) b];
+        auto& ph = bandPhase[(size_t) b];
         const bool active = proc.bandActive (b);
         for (int x = 0; x < w; ++x)
         {
-            const double f = freqForX ((float) x);
-            const float db = f < fs * 0.5 ? (float) sec.magnitudeDb (f, fs) : v[(size_t) juce::jmax (0, x - 1)];
-            v[(size_t) x] = db;
-            if (active) totalDb[(size_t) x] += db;
+            const double f = std::min (freqForX ((float) x), nyq * 0.9999);
+            v[(size_t) x] = (float) live.magnitudeDb (f, fs);
+            if (dyn) vr[(size_t) x] = (float) hi.magnitudeDb (f, fs);
+            if (ap)
+            {
+                std::complex<double> r (1.0, 0.0);
+                const double wv = 2.0 * juce::MathConstants<double>::pi * f / fs;
+                for (int k = 0; k < sec.count; ++k) r *= sec.s[(size_t) k].response (wv);
+                ph[(size_t) x] = (float) std::arg (r);
+            }
+            if (active) totalDb[(size_t) x] += v[(size_t) x];
         }
     }
 }
@@ -164,11 +196,7 @@ juce::Point<float> EqGraph::nodePos (int b) const
     float y;
     if (shapeHasGain (s.shape)) y = yForDb (proc.apvts.getRawParameterValue (id::gain (b))->load());
     else if (s.shape == Shape::LowCut || s.shape == Shape::HighCut)
-    {
-        const auto& v = bandDb[(size_t) b];
-        const int xi = juce::jlimit (0, (int) v.size() - 1, (int) x);
-        y = v.empty() ? yForDb (0) : yForDb (v[(size_t) xi]);
-    }
+        y = yForDb (analogMagnitudeDb (s, s.freq));   // smooth: level of the analog prototype at f0 (rises with Q)
     else y = yForDb (0);
     return { x, juce::jlimit (kNodeR, (float) getHeight() - kNodeR, y) };
 }
@@ -223,11 +251,11 @@ void EqGraph::createBandAt (juce::Point<float> p)
     if (b < 0) return;
     const double f = juce::jlimit (kFMin, kFMax, freqForX (p.x));
     Shape shape = Shape::Bell;
-    if (f < 30.0) shape = Shape::LowCut;
-    else if (f > 15000.0) shape = Shape::HighCut;
+    if (f < 40.0) shape = Shape::LowShelf;
+    else if (f > 12000.0) shape = Shape::HighShelf;
     for (auto& [pid, v] : std::initializer_list<std::pair<juce::String, float>> {
              { id::shape (b), (float) (int) shape }, { id::freq (b), (float) f },
-             { id::gain (b), shape == Shape::Bell ? (float) juce::jlimit (-30.0, 30.0, dbForY (p.y)) : 0.0f },
+             { id::gain (b), shapeHasGain (shape) ? (float) juce::jlimit (-30.0, 30.0, dbForY (p.y)) : 0.0f },
              { id::q (b), 1.0f }, { id::slope (b), 12.0f }, { id::placement (b), 0.0f },
              { id::enabled (b), 1.0f }, { id::used (b), 1.0f } })
         setParam (pid, v);
@@ -286,14 +314,34 @@ void EqGraph::mouseDown (const juce::MouseEvent& e)
         if (b >= 0) { setSelected (b); showBandMenu (b); }
         return;
     }
-    if (b < 0) { setSelected (-1); return; }
+    if (b < 0)
+    {
+        if (! e.mods.isShiftDown()) { clearMulti(); setSelected (-1); }
+        rubber = true;
+        rubberRect = juce::Rectangle<float> (e.position, e.position);
+        return;
+    }
+    if (e.mods.isCommandDown() && ! e.mods.isAltDown())
+    {
+        multi[(size_t) b] = ! multi[(size_t) b];
+        if (selected >= 0) multi[(size_t) selected] = true;
+        setSelected (b);
+        repaint();
+    }
     if (e.mods.isAltDown())
     {
         setParam (id::enabled (b), proc.bandActive (b) ? 0.0f : 1.0f);
         return;
     }
+    if (! isSelected (b)) { clearMulti(); }
     setSelected (b);
     dragging = b;
+    for (int k = 0; k < kNumBands; ++k)
+    {
+        mFreq0[(size_t) k] = proc.apvts.getRawParameterValue (id::freq (k))->load();
+        mGain0[(size_t) k] = proc.apvts.getRawParameterValue (id::gain (k))->load();
+        if (multi[(size_t) k] && k != b) beginGesture (k);
+    }
     dragStart = e.position;
     lastDragX = e.position.x; lastDragY = e.position.y;
     const auto s = proc.readBand (b);
@@ -306,6 +354,17 @@ void EqGraph::mouseDown (const juce::MouseEvent& e)
 
 void EqGraph::mouseDrag (const juce::MouseEvent& e)
 {
+    if (rubber)
+    {
+        rubberRect = juce::Rectangle<float> (e.mouseDownPosition, e.position);
+        for (int k = 0; k < kNumBands; ++k)
+            multi[(size_t) k] = bandUsed[(size_t) k] && rubberRect.contains (nodePos (k));
+        int first = -1;
+        for (int k = 0; k < kNumBands; ++k) if (multi[(size_t) k]) { first = k; break; }
+        if (first != selected) { selected = first; if (onSelectionChanged) onSelectionChanged (first); }
+        repaint();
+        return;
+    }
     if (dragging < 0) return;
     const int b = dragging;
     const float fine = e.mods.isShiftDown() ? 0.1f : 1.0f;
@@ -319,6 +378,10 @@ void EqGraph::mouseDrag (const juce::MouseEvent& e)
     {
         accFreqLog += dx * std::log (kFMax / kFMin) / juce::jmax (1, getWidth());
         setParam (id::freq (b), (float) juce::jlimit (kFMin, kFMax, std::exp (accFreqLog)));
+        const double ratio = std::exp (accFreqLog) / dragFreq0;
+        for (int k = 0; k < kNumBands; ++k)
+            if (k != b && multi[(size_t) k])
+                setParam (id::freq (k), (float) juce::jlimit (kFMin, kFMax, mFreq0[(size_t) k] * ratio));
     }
     if (! lockGain)
     {
@@ -326,6 +389,9 @@ void EqGraph::mouseDrag (const juce::MouseEvent& e)
         {
             accGain -= dy / (getHeight() * 0.45) * rangeDb;
             setParam (id::gain (b), (float) juce::jlimit (-30.0, 30.0, accGain));
+            for (int k = 0; k < kNumBands; ++k)
+                if (k != b && multi[(size_t) k])
+                    setParam (id::gain (k), (float) juce::jlimit (-30.0, 30.0, mGain0[(size_t) k] + (accGain - dragGain0)));
         }
         else
         {
@@ -337,8 +403,13 @@ void EqGraph::mouseDrag (const juce::MouseEvent& e)
 
 void EqGraph::mouseUp (const juce::MouseEvent&)
 {
-    if (dragging >= 0) endGesture (dragging);
+    if (dragging >= 0)
+    {
+        endGesture (dragging);
+        for (int k = 0; k < kNumBands; ++k) if (multi[(size_t) k] && k != dragging) endGesture (k);
+    }
     dragging = -1;
+    if (rubber) { rubber = false; repaint(); }
 }
 
 void EqGraph::mouseDoubleClick (const juce::MouseEvent& e)
@@ -373,8 +444,16 @@ bool EqGraph::keyPressed (const juce::KeyPress& k)
 {
     if (selected >= 0 && (k == juce::KeyPress::deleteKey || k == juce::KeyPress::backspaceKey))
     {
-        setParam (id::used (selected), 0.0f);
+        for (int b = 0; b < kNumBands; ++b)
+            if (isSelected (b)) setParam (id::used (b), 0.0f);
+        clearMulti();
         setSelected (-1);
+        return true;
+    }
+    if (k == juce::KeyPress ('a', juce::ModifierKeys::commandModifier, 0))
+    {
+        for (int b = 0; b < kNumBands; ++b) multi[(size_t) b] = bandUsed[(size_t) b];
+        repaint();
         return true;
     }
     return false;
@@ -453,7 +532,31 @@ void EqGraph::paint (juce::Graphics& g)
         if (! bandUsed[(size_t) b]) continue;
         const auto col = proc.bandActive (b) ? theme::bandColour (b) : theme::text.withAlpha (0.5f);
         auto p = curvePath (bandDb[(size_t) b]);
-        if (b == selected || b == hover)
+        if (bandDyn[(size_t) b])
+        {
+            auto pr = curvePath (bandRangeDb[(size_t) b]);
+            const float dashes[] = { 4.0f, 3.0f };
+            juce::Path dashed;
+            juce::PathStrokeType (1.0f).createDashedStroke (dashed, pr, dashes, 2);
+            g.setColour (col.withAlpha (0.55f));
+            g.fillPath (dashed);
+        }
+        if (bandAllPass[(size_t) b])
+        {
+            juce::Path pp;
+            const auto& ph = bandPhase[(size_t) b];
+            for (size_t x = 0; x < ph.size(); ++x)
+            {
+                const float y = h * 0.5f - ph[x] / juce::MathConstants<float>::pi * h * 0.45f;
+                if (x == 0) pp.startNewSubPath (0, y); else pp.lineTo ((float) x, y);
+            }
+            g.setColour (col.withAlpha (b == selected ? 0.9f : 0.5f));
+            g.strokePath (pp, juce::PathStrokeType (1.3f));
+            g.setFont (juce::Font (juce::FontOptions (10.0f)));
+            g.drawText ("phase +180", 6, (int) (h * 0.05f) - 2, 80, 12, juce::Justification::left);
+            g.drawText ("phase -180", 6, (int) (h * 0.95f) - 10, 80, 12, juce::Justification::left);
+        }
+        if (isSelected (b) || b == hover)
         {
             juce::Path fill (p);
             fill.lineTo (w, y0); fill.lineTo (0, y0); fill.closeSubPath();
@@ -487,8 +590,8 @@ void EqGraph::paint (juce::Graphics& g)
         const auto pos = nodePos (b);
         const bool active = proc.bandActive (b);
         const auto col = active ? theme::bandColour (b) : theme::text;
-        const float r = (b == selected || b == hover) ? kNodeR + 1.5f : kNodeR;
-        if (b == selected)
+        const float r = (isSelected (b) || b == hover) ? kNodeR + 1.5f : kNodeR;
+        if (isSelected (b))
         {
             juce::ColourGradient glow (col.withAlpha (0.55f), pos.x, pos.y, col.withAlpha (0.0f), pos.x + r * 3.2f, pos.y, true);
             g.setGradientFill (glow);
@@ -496,11 +599,29 @@ void EqGraph::paint (juce::Graphics& g)
         }
         g.setColour (col.withAlpha (active ? 0.95f : 0.4f));
         g.fillEllipse (juce::Rectangle<float> (r * 2, r * 2).withCentre (pos));
-        g.setColour (b == selected ? juce::Colours::white : juce::Colours::black.withAlpha (0.6f));
-        g.drawEllipse (juce::Rectangle<float> (r * 2, r * 2).withCentre (pos), b == selected ? 1.6f : 1.0f);
+        g.setColour (isSelected (b) ? juce::Colours::white : juce::Colours::black.withAlpha (0.6f));
+        g.drawEllipse (juce::Rectangle<float> (r * 2, r * 2).withCentre (pos), isSelected (b) ? 1.6f : 1.0f);
+        if (bandDyn[(size_t) b])
+        {
+            // dynamic ring + live position marker
+            const float liveY = juce::jlimit (0.0f, h, yForDb (proc.readBand (b).gainDb
+                                  + proc.dynAmount[(size_t) b].load() * proc.apvts.getRawParameterValue (id::dynRange (b))->load()));
+            g.setColour (col.withAlpha (0.9f));
+            g.drawEllipse (juce::Rectangle<float> (r * 2 + 6, r * 2 + 6).withCentre (pos), 1.2f);
+            g.drawLine (pos.x, pos.y, pos.x, liveY, 1.5f);
+            g.fillEllipse (juce::Rectangle<float> (5, 5).withCentre ({ pos.x, liveY }));
+        }
         g.setColour (juce::Colours::black.withAlpha (0.85f));
         g.setFont (juce::Font (juce::FontOptions (10.0f, juce::Font::bold)));
         g.drawText (juce::String (b + 1), juce::Rectangle<float> (r * 2, r * 2).withCentre (pos), juce::Justification::centred);
+    }
+
+    if (rubber)
+    {
+        g.setColour (theme::gold.withAlpha (0.10f));
+        g.fillRect (rubberRect);
+        g.setColour (theme::gold.withAlpha (0.6f));
+        g.drawRect (rubberRect, 1.0f);
     }
 
     // readout for hovered / dragged node

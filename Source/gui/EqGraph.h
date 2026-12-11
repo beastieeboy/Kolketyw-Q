@@ -58,6 +58,12 @@ private:
 
     Processor& proc;
     int selected = -1, hover = -1, dragging = -1;
+    std::array<bool, kNumBands> multi {};      // multi-selection (rubber band)
+    bool rubber = false;
+    juce::Rectangle<float> rubberRect;
+    std::array<double, kNumBands> mFreq0 {}, mGain0 {};
+    bool isSelected (int b) const { return b == selected || multi[(size_t) b]; }
+    void clearMulti() { multi.fill (false); }
     float rangeDb = 12.0f;
     AnalyserMode analyserMode = AnalyserMode::Post;
 
@@ -69,7 +75,8 @@ private:
 
     // curves
     std::vector<float> totalDb;
-    std::array<std::vector<float>, kNumBands> bandDb;
+    std::array<std::vector<float>, kNumBands> bandDb, bandRangeDb, bandPhase;
+    std::array<bool, kNumBands> bandDyn {}, bandAllPass {};
     std::array<bool, kNumBands> bandUsed {};
 
     // analyser

@@ -21,6 +21,11 @@ Processor::Processor()
         p.shape = apvts.getRawParameterValue (id::shape (b));
         p.slope = apvts.getRawParameterValue (id::slope (b));
         p.place = apvts.getRawParameterValue (id::placement (b));
+        p.dyn = apvts.getRawParameterValue (id::dynOn (b));
+        p.dthr = apvts.getRawParameterValue (id::dynThr (b));
+        p.drange = apvts.getRawParameterValue (id::dynRange (b));
+        p.datk = apvts.getRawParameterValue (id::dynAtk (b));
+        p.drel = apvts.getRawParameterValue (id::dynRel (b));
     }
     outGainParam = apvts.getRawParameterValue (id::outGain);
     scaleParam = apvts.getRawParameterValue (id::gainScale);
@@ -40,6 +45,7 @@ void Processor::prepareToPlay (double sampleRate, int)
     currentSampleRate.store (sampleRate);
     work.setSize (2, kChunk);
     scratch.assign ((size_t) kChunk, 0.0f);
+    amt.assign ((size_t) kChunk, 0.0);
     for (auto& b : bands) { b.designed = false; b.wasActive = false; b.reset(); }
     lastOutGain = juce::Decibels::decibelsToGain ((double) outGainParam->load());
     setLatencySamples (0);
@@ -63,6 +69,12 @@ bool Processor::bandActive (int b) const
 {
     const auto& p = bp[(size_t) b];
     return p.used->load() > 0.5f && p.enabled->load() > 0.5f;
+}
+
+bool Processor::bandDynamic (int b) const
+{
+    const auto& p = bp[(size_t) b];
+    return p.dyn->load() > 0.5f && shapeHasDynamics ((Shape) juce::jlimit (0, 9, (int) p.shape->load()));
 }
 
 Placement Processor::bandPlacement (int b) const
@@ -108,6 +120,29 @@ void Processor::process (juce::AudioBuffer<T>& buffer)
                 st.target = designBand (s, fs);
                 st.designed = true;
             }
+            bool dyn = bandDynamic (b);
+            if (dyn)
+            {
+                const auto& p = bp[(size_t) b];
+                BandSettings ds = s;
+                ds.gainDb = juce::jlimit (-60.0, 60.0, s.gainDb + (double) p.drange->load() * (double) scaleParam->load() / 100.0);
+                if (! st.dynamic || ! (ds == st.dynSettings))
+                {
+                    st.dynSettings = ds;
+                    st.dynTarget = designBand (ds, fs);
+                    // detector: constant-peak band pass around the band frequency (bilinear, pre-warped)
+                    const double w = 2.0 * juce::MathConstants<double>::pi * juce::jlimit (10.0, fs * 0.45, s.freq) / fs;
+                    const double alpha = std::sin (w) / (2.0 * juce::jlimit (0.3, 8.0, s.q));
+                    const double a0 = 1.0 + alpha;
+                    st.det = { alpha / a0, 0.0, -alpha / a0, -2.0 * std::cos (w) / a0, (1.0 - alpha) / a0 };
+                }
+                st.thrDb = p.dthr->load();
+                st.rangeDb = ds.gainDb - s.gainDb;
+                st.atkC = 1.0 - std::exp (-1.0 / (juce::jmax (0.05, (double) p.datk->load()) * 0.001 * fs));
+                st.relC = 1.0 - std::exp (-1.0 / (juce::jmax (0.5, (double) p.drel->load()) * 0.001 * fs));
+                if (st.dynTarget.count != st.target.count) dyn = false;
+            }
+            if (dyn != st.dynamic) { st.dynamic = dyn; st.env = 0; if (! dyn) dynAmount[(size_t) b].store (0.0f); }
             const Placement pl = bandPlacement (b);
             if (! st.wasActive || st.target.count != st.cur.count || pl != st.place)
             {
@@ -118,6 +153,7 @@ void Processor::process (juce::AudioBuffer<T>& buffer)
             anyActive = true;
         }
         st.wasActive = active;
+        if (! active) dynAmount[(size_t) b].store (0.0f);
     }
 
     const double targetGain = juce::Decibels::decibelsToGain ((double) outGainParam->load());
@@ -213,6 +249,31 @@ inline void runSections (double* x, int n, SectionList& cur, const SectionList& 
 }
 } // namespace
 
+namespace
+{
+inline void runSectionsDyn (double* x, int n, const SectionList& lo, const SectionList& hi, double (*z)[2], const double* a)
+{
+    for (int k = 0; k < lo.count; ++k)
+    {
+        const Biquad& c = lo.s[(size_t) k];
+        const Biquad& t = hi.s[(size_t) k];
+        const double db0 = t.b0 - c.b0, db1 = t.b1 - c.b1, db2 = t.b2 - c.b2, da1 = t.a1 - c.a1, da2 = t.a2 - c.a2;
+        double z1 = z[k][0], z2 = z[k][1];
+        for (int i = 0; i < n; ++i)
+        {
+            const double m = a[i];
+            const double b0 = c.b0 + m * db0, b1 = c.b1 + m * db1, b2 = c.b2 + m * db2, a1 = c.a1 + m * da1, a2 = c.a2 + m * da2;
+            const double in = x[i];
+            const double y = b0 * in + z1;
+            z1 = b1 * in - a1 * y + z2;
+            z2 = b2 * in - a2 * y;
+            x[i] = y;
+        }
+        z[k][0] = z1; z[k][1] = z2;
+    }
+}
+} // namespace
+
 void Processor::processChunk (int numCh, int n)
 {
     double* L = work.getWritePointer (0);
@@ -224,8 +285,37 @@ void Processor::processChunk (int numCh, int n)
         const bool interp = ! (st.cur == st.target);
         SectionList& cur = st.cur;
 
+        if (st.dynamic)
+        {
+            // detector on the band's input (channels the band works on), envelope in dB, amount 0..1
+            const double* d0 = L; const double* d1 = R;
+            const bool ms = st.place == Placement::Mid || st.place == Placement::Side;
+
+            for (int i = 0; i < n; ++i)
+            {
+                double v;
+                if (R == nullptr) v = L[i];
+                else if (st.place == Placement::Left) v = d0[i];
+                else if (st.place == Placement::Right) v = d1[i];
+                else if (ms) v = st.place == Placement::Mid ? 0.5 * (L[i] + R[i]) : 0.5 * (L[i] - R[i]);
+                else v = 0.5 * (L[i] + R[i]);
+                const double y = st.det.b0 * v + st.detZ[0];
+                st.detZ[0] = st.det.b1 * v - st.det.a1 * y + st.detZ[1];
+                st.detZ[1] = st.det.b2 * v - st.det.a2 * y;
+                const double r = std::abs (y);
+                st.env += (r > st.env ? st.atkC : st.relC) * (r - st.env);
+                const double over = 20.0 * std::log10 (st.env + 1e-12) - st.thrDb;
+                const double a = juce::jlimit (0.0, 1.0, over / juce::jmax (1.0, 2.0 * std::abs (st.rangeDb)));
+                amt[(size_t) i] = a;
+
+            }
+            dynAmount[(size_t) (&st - bands.data())].store ((float) amt[(size_t) n - 1]);
+            if (interp) cur = st.target;
+        }
+
         auto runCh = [&] (double* x, int ch, bool last)
         {
+            if (st.dynamic) { runSectionsDyn (x, n, cur, st.dynTarget, st.z[ch], amt.data()); return; }
             SectionList tmp = cur;              // each channel interpolates from the same start
             runSections (x, n, last ? cur : tmp, st.target, st.z[ch], interp);
         };
