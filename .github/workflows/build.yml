@@ -1,0 +1,92 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libasound2-dev libxrandr-dev libxinerama-dev libxcursor-dev libxext-dev libxcomposite-dev libgl1-mesa-dev libfontconfig1-dev libfreetype-dev xvfb
+      - name: Configure
+        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DKQ_BUILD_TESTS=ON
+      - name: Build tests
+        run: cmake --build build --target KQTests
+      - name: Run tests
+        run: xvfb-run -a ./build/KQTests_artefacts/Release/KQTests snapshot.png
+      - uses: actions/upload-artifact@v4
+        with:
+          name: snapshot
+          path: snapshot.png
+
+  build-macos:
+    needs: test-linux
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -B build -G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+      - name: Build
+        run: cmake --build build --config Release --target KolektywQ_VST3 KolektywQ_AU -- -quiet
+      - name: Sign and zip
+        run: |
+          set -e
+          ART=build/KolektywQ_artefacts/Release
+          codesign --force --deep -s - "$ART/VST3/Kolektyw Q.vst3"
+          codesign --force --deep -s - "$ART/AU/Kolektyw Q.component"
+          mkdir -p dist
+          ditto -c -k --keepParent "$ART/VST3/Kolektyw Q.vst3" dist/KolektywQ-macOS-VST3.zip
+          ditto -c -k --keepParent "$ART/AU/Kolektyw Q.component" dist/KolektywQ-macOS-AU.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: dist/*.zip
+
+  build-windows:
+    needs: test-linux
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -B build -G "Visual Studio 17 2022" -A x64
+      - name: Build
+        run: cmake --build build --config Release --target KolektywQ_VST3
+      - name: Zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Compress-Archive -Path "build/KolektywQ_artefacts/Release/VST3/Kolektyw Q.vst3" -DestinationPath dist/KolektywQ-Windows-VST3.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/*.zip
+
+  publish:
+    needs: [build-macos, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: art
+      - name: Push zips to builds branch
+        run: |
+          set -e
+          mkdir out && cp art/macos/*.zip art/windows/*.zip art/snapshot/snapshot.png out/
+          cd out
+          git init -q
+          git checkout -q -b builds
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          echo "Build ${GITHUB_SHA} $(date -u +%Y-%m-%dT%H:%MZ)" > BUILD.txt
+          git add -A
+          git commit -q -m "Build ${GITHUB_SHA}"
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${GITHUB_REPOSITORY}.git" builds

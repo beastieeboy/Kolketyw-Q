@@ -1,0 +1,272 @@
+#include "PluginProcessor.h"
+#include "gui/PluginEditor.h"
+
+namespace kq
+{
+namespace { constexpr int kChunk = 512; }
+
+Processor::Processor()
+    : AudioProcessor (BusesProperties().withInput ("Input", juce::AudioChannelSet::stereo(), true)
+                                       .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
+      apvts (*this, nullptr, "KolektywQ", createLayout())
+{
+    for (int b = 0; b < kNumBands; ++b)
+    {
+        auto& p = bp[(size_t) b];
+        p.used = apvts.getRawParameterValue (id::used (b));
+        p.enabled = apvts.getRawParameterValue (id::enabled (b));
+        p.freq = apvts.getRawParameterValue (id::freq (b));
+        p.gain = apvts.getRawParameterValue (id::gain (b));
+        p.q = apvts.getRawParameterValue (id::q (b));
+        p.shape = apvts.getRawParameterValue (id::shape (b));
+        p.slope = apvts.getRawParameterValue (id::slope (b));
+        p.place = apvts.getRawParameterValue (id::placement (b));
+    }
+    outGainParam = apvts.getRawParameterValue (id::outGain);
+    scaleParam = apvts.getRawParameterValue (id::gainScale);
+    bypassParam = apvts.getRawParameterValue (id::bypass);
+}
+
+bool Processor::isBusesLayoutSupported (const BusesLayout& l) const
+{
+    const auto out = l.getMainOutputChannelSet();
+    if (out != juce::AudioChannelSet::mono() && out != juce::AudioChannelSet::stereo()) return false;
+    return l.getMainInputChannelSet() == out;
+}
+
+void Processor::prepareToPlay (double sampleRate, int)
+{
+    fs = sampleRate;
+    currentSampleRate.store (sampleRate);
+    work.setSize (2, kChunk);
+    scratch.assign ((size_t) kChunk, 0.0f);
+    for (auto& b : bands) { b.designed = false; b.wasActive = false; b.reset(); }
+    lastOutGain = juce::Decibels::decibelsToGain ((double) outGainParam->load());
+    setLatencySamples (0);
+}
+
+BandSettings Processor::readBand (int b) const
+{
+    const auto& p = bp[(size_t) b];
+    BandSettings s;
+    s.shape = (Shape) juce::jlimit (0, 9, (int) p.shape->load());
+    s.freq = (double) p.freq->load();
+    s.gainDb = (double) p.gain->load() * (double) scaleParam->load() / 100.0;
+    s.q = (double) p.q->load();
+    s.slope = (double) p.slope->load();
+    if (! shapeHasGain (s.shape)) s.gainDb = 0.0;
+    if (! shapeHasSlope (s.shape)) s.slope = 12.0;
+    return s;
+}
+
+bool Processor::bandActive (int b) const
+{
+    const auto& p = bp[(size_t) b];
+    return p.used->load() > 0.5f && p.enabled->load() > 0.5f;
+}
+
+Placement Processor::bandPlacement (int b) const
+{
+    return (Placement) juce::jlimit (0, 4, (int) bp[(size_t) b].place->load());
+}
+
+void Processor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)  { process (buffer); }
+void Processor::processBlock (juce::AudioBuffer<double>& buffer, juce::MidiBuffer&) { process (buffer); }
+
+template <typename T>
+void Processor::process (juce::AudioBuffer<T>& buffer)
+{
+    juce::ScopedNoDenormals noDenormals;
+    const int numCh = juce::jmin (2, buffer.getNumChannels());
+    const int total = buffer.getNumSamples();
+    if (numCh == 0 || total == 0) return;
+
+    // analyser: pre
+    for (int pos = 0; pos < total; pos += kChunk)
+    {
+        const int n = juce::jmin (kChunk, total - pos);
+        for (int i = 0; i < n; ++i)
+        {
+            double v = 0; for (int c = 0; c < numCh; ++c) v += (double) buffer.getSample (c, pos + i);
+            scratch[(size_t) i] = (float) (v / numCh);
+        }
+        preFifo.push (scratch.data(), n);
+    }
+
+    const bool bypassed = bypassParam->load() > 0.5f;
+    bool anyActive = false;
+    for (int b = 0; b < kNumBands && ! bypassed; ++b)
+    {
+        auto& st = bands[(size_t) b];
+        const bool active = bandActive (b);
+        if (active)
+        {
+            const BandSettings s = readBand (b);
+            if (! st.designed || ! (s == st.settings))
+            {
+                st.settings = s;
+                st.target = designBand (s, fs);
+                st.designed = true;
+            }
+            const Placement pl = bandPlacement (b);
+            if (! st.wasActive || st.target.count != st.cur.count || pl != st.place)
+            {
+                st.cur = st.target;     // fresh start: no interpolation
+                st.reset();
+                st.place = pl;
+            }
+            anyActive = true;
+        }
+        st.wasActive = active;
+    }
+
+    const double targetGain = juce::Decibels::decibelsToGain ((double) outGainParam->load());
+    const bool gainChange = targetGain != lastOutGain;
+
+    if (bypassed || (! anyActive && ! gainChange && targetGain == 1.0))
+    {
+        if (bypassed) for (auto& b : bands) b.wasActive = false;
+    }
+    else
+    {
+        for (int pos = 0; pos < total; pos += kChunk)
+        {
+            const int n = juce::jmin (kChunk, total - pos);
+            for (int c = 0; c < numCh; ++c)
+            {
+                auto* src = buffer.getReadPointer (c, pos);
+                auto* dst = work.getWritePointer (c);
+                for (int i = 0; i < n; ++i) dst[i] = (double) src[i];
+            }
+            processChunk (numCh, n);
+
+            // output gain, ramped across the chunk when it changes
+            const double g0 = lastOutGain, g1 = targetGain;
+            for (int c = 0; c < numCh; ++c)
+            {
+                auto* d = work.getWritePointer (c);
+                auto* out = buffer.getWritePointer (c, pos);
+                if (g0 == g1)
+                {
+                    if (g1 == 1.0) for (int i = 0; i < n; ++i) out[i] = (T) d[i];
+                    else           for (int i = 0; i < n; ++i) out[i] = (T) (d[i] * g1);
+                }
+                else
+                    for (int i = 0; i < n; ++i) out[i] = (T) (d[i] * (g0 + (g1 - g0) * (i + 1) / n));
+            }
+            lastOutGain = targetGain;
+        }
+    }
+
+    // analyser: post
+    for (int pos = 0; pos < total; pos += kChunk)
+    {
+        const int n = juce::jmin (kChunk, total - pos);
+        for (int i = 0; i < n; ++i)
+        {
+            double v = 0; for (int c = 0; c < numCh; ++c) v += (double) buffer.getSample (c, pos + i);
+            scratch[(size_t) i] = (float) (v / numCh);
+        }
+        postFifo.push (scratch.data(), n);
+    }
+}
+
+namespace
+{
+inline void runSections (double* x, int n, SectionList& cur, const SectionList& target, double (*z)[2], bool interp)
+{
+    for (int k = 0; k < cur.count; ++k)
+    {
+        Biquad& c = cur.s[(size_t) k];
+        double z1 = z[k][0], z2 = z[k][1];
+        if (! interp)
+        {
+            const double b0 = c.b0, b1 = c.b1, b2 = c.b2, a1 = c.a1, a2 = c.a2;
+            for (int i = 0; i < n; ++i)
+            {
+                const double in = x[i];
+                const double y = b0 * in + z1;
+                z1 = b1 * in - a1 * y + z2;
+                z2 = b2 * in - a2 * y;
+                x[i] = y;
+            }
+        }
+        else
+        {
+            const Biquad& t = target.s[(size_t) k];
+            const double inv = 1.0 / n;
+            const double db0 = (t.b0 - c.b0) * inv, db1 = (t.b1 - c.b1) * inv, db2 = (t.b2 - c.b2) * inv;
+            const double da1 = (t.a1 - c.a1) * inv, da2 = (t.a2 - c.a2) * inv;
+            double b0 = c.b0, b1 = c.b1, b2 = c.b2, a1 = c.a1, a2 = c.a2;
+            for (int i = 0; i < n; ++i)
+            {
+                b0 += db0; b1 += db1; b2 += db2; a1 += da1; a2 += da2;
+                const double in = x[i];
+                const double y = b0 * in + z1;
+                z1 = b1 * in - a1 * y + z2;
+                z2 = b2 * in - a2 * y;
+                x[i] = y;
+            }
+        }
+        z[k][0] = z1; z[k][1] = z2;
+    }
+}
+} // namespace
+
+void Processor::processChunk (int numCh, int n)
+{
+    double* L = work.getWritePointer (0);
+    double* R = numCh > 1 ? work.getWritePointer (1) : nullptr;
+
+    for (auto& st : bands)
+    {
+        if (! st.wasActive) continue;
+        const bool interp = ! (st.cur == st.target);
+        SectionList& cur = st.cur;
+
+        auto runCh = [&] (double* x, int ch, bool last)
+        {
+            SectionList tmp = cur;              // each channel interpolates from the same start
+            runSections (x, n, last ? cur : tmp, st.target, st.z[ch], interp);
+        };
+
+        switch (st.place)
+        {
+            case Placement::Stereo:
+                if (R != nullptr) { runCh (L, 0, false); runCh (R, 1, true); }
+                else runCh (L, 0, true);
+                break;
+            case Placement::Left:
+                runCh (L, 0, true);
+                break;
+            case Placement::Right:
+                if (R != nullptr) runCh (R, 1, true); else runCh (L, 0, true);
+                break;
+            case Placement::Mid:
+            case Placement::Side:
+                if (R == nullptr) { if (st.place == Placement::Mid) runCh (L, 0, true); break; }
+                for (int i = 0; i < n; ++i) { const double m = 0.5 * (L[i] + R[i]), s = 0.5 * (L[i] - R[i]); L[i] = m; R[i] = s; }
+                runCh (st.place == Placement::Mid ? L : R, 0, true);
+                for (int i = 0; i < n; ++i) { const double m = L[i], s = R[i]; L[i] = m + s; R[i] = m - s; }
+                break;
+        }
+        if (interp) cur = st.target;
+    }
+}
+
+void Processor::getStateInformation (juce::MemoryBlock& destData)
+{
+    if (auto xml = apvts.copyState().createXml()) copyXmlToBinary (*xml, destData);
+}
+
+void Processor::setStateInformation (const void* data, int sizeInBytes)
+{
+    if (auto xml = getXmlFromBinary (data, sizeInBytes))
+        if (xml->hasTagName (apvts.state.getType()))
+            apvts.replaceState (juce::ValueTree::fromXml (*xml));
+}
+
+juce::AudioProcessorEditor* Processor::createEditor() { return new Editor (*this); }
+} // namespace kq
+
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new kq::Processor(); }

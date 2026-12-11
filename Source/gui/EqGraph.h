@@ -1,0 +1,84 @@
+#pragma once
+#include <juce_gui_basics/juce_gui_basics.h>
+#include <juce_dsp/juce_dsp.h>
+#include "../PluginProcessor.h"
+
+namespace kq
+{
+class EqGraph : public juce::Component, private juce::Timer
+{
+public:
+    explicit EqGraph (Processor& p);
+    ~EqGraph() override;
+
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    void mouseMove (const juce::MouseEvent&) override;
+    void mouseExit (const juce::MouseEvent&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    void mouseDoubleClick (const juce::MouseEvent&) override;
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+    bool keyPressed (const juce::KeyPress&) override;
+
+    int getSelected() const { return selected; }
+    void setSelected (int b);
+    std::function<void (int)> onSelectionChanged;
+
+    void setDisplayRange (float db) { rangeDb = db; repaint(); }
+    float getDisplayRange() const { return rangeDb; }
+    enum class AnalyserMode { Off, Post, PrePost };
+    void setAnalyserMode (AnalyserMode m) { analyserMode = m; }
+    AnalyserMode getAnalyserMode() const { return analyserMode; }
+
+    /** Draws one static frame (used by the offline snapshot test). */
+    void refreshCurves() { computeCurves(); }
+    void tick() { timerCallback(); }
+
+private:
+    void timerCallback() override;
+    void computeCurves();
+    void runAnalyser (AnalyserFifo& fifo, std::vector<float>& ring, int& ringPos, int& fresh, std::vector<float>& display);
+    juce::Path analyserPath (const std::vector<float>& display, bool closed) const;
+
+    float xForFreq (double f) const;
+    double freqForX (float x) const;
+    float yForDb (double db) const;
+    double dbForY (float y) const;
+    juce::Point<float> nodePos (int b) const;
+    int hitNode (juce::Point<float> p) const;
+    int firstFreeBand() const;
+    void createBandAt (juce::Point<float> p);
+    void showBandMenu (int b);
+
+    void setParam (const juce::String& pid, float value);
+    void beginGesture (int b);
+    void endGesture (int b);
+
+    Processor& proc;
+    int selected = -1, hover = -1, dragging = -1;
+    float rangeDb = 12.0f;
+    AnalyserMode analyserMode = AnalyserMode::Post;
+
+    // drag state
+    juce::Point<float> dragStart;
+    double dragFreq0 = 1000, dragGain0 = 0, dragQ0 = 1;
+    float lastDragX = 0, lastDragY = 0;
+    double accFreqLog = 0, accGain = 0, accQLog = 0;
+
+    // curves
+    std::vector<float> totalDb;
+    std::array<std::vector<float>, kNumBands> bandDb;
+    std::array<bool, kNumBands> bandUsed {};
+
+    // analyser
+    static constexpr int fftOrder = 13, fftSize = 1 << fftOrder;
+    juce::dsp::FFT fft { fftOrder };
+    juce::dsp::WindowingFunction<float> window { (size_t) fftSize, juce::dsp::WindowingFunction<float>::hann, true };
+    std::vector<float> preRing, postRing, fftBuf, pullBuf, preDisplay, postDisplay;
+    int prePos = 0, postPos = 0, preFresh = 0, postFresh = 0;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (EqGraph)
+};
+} // namespace kq
