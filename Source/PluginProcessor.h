@@ -83,6 +83,10 @@ public:
     juce::AudioProcessorValueTreeState apvts;
     AnalyserFifo preFifo, postFifo;
     std::atomic<double> currentSampleRate { 48000.0 };
+    /** Output peak per channel since the editor last read it (linear). */
+    std::array<std::atomic<float>, 2> peak {};
+    /** Band being auditioned (solo), -1 = none. Not a parameter, like in Pro-Q. */
+    std::atomic<int> soloBand { -1 };
 
 private:
     template <typename T> void process (juce::AudioBuffer<T>& buffer);
@@ -105,6 +109,8 @@ private:
     };
 
     std::array<BandParams, kNumBands> bp;
+    std::atomic<float>* panParam = nullptr; std::atomic<float>* invParam = nullptr;
+    double soloZ[2][2] {}; int lastSolo = -1;
     std::atomic<float>* outGainParam = nullptr; std::atomic<float>* scaleParam = nullptr; std::atomic<float>* bypassParam = nullptr;
     std::array<BandState, kNumBands> bands;
     juce::AudioBuffer<double> work;

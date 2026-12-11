@@ -30,6 +30,8 @@ Processor::Processor()
     outGainParam = apvts.getRawParameterValue (id::outGain);
     scaleParam = apvts.getRawParameterValue (id::gainScale);
     bypassParam = apvts.getRawParameterValue (id::bypass);
+    panParam = apvts.getRawParameterValue (id::outPan);
+    invParam = apvts.getRawParameterValue (id::phaseInv);
 }
 
 bool Processor::isBusesLayoutSupported (const BusesLayout& l) const
@@ -159,7 +161,11 @@ void Processor::process (juce::AudioBuffer<T>& buffer)
     const double targetGain = juce::Decibels::decibelsToGain ((double) outGainParam->load());
     const bool gainChange = targetGain != lastOutGain;
 
-    if (bypassed || (! anyActive && ! gainChange && targetGain == 1.0))
+    const int solo = soloBand.load();
+    const bool soloOn = ! bypassed && solo >= 0 && solo < kNumBands && bandActive (solo);
+    const double pan = numCh > 1 ? (double) panParam->load() / 100.0 : 0.0;
+    const bool inv = invParam->load() > 0.5f;
+    if (bypassed || (! anyActive && ! gainChange && targetGain == 1.0 && ! soloOn && pan == 0.0 && ! inv))
     {
         if (bypassed) for (auto& b : bands) b.wasActive = false;
     }
@@ -175,6 +181,36 @@ void Processor::process (juce::AudioBuffer<T>& buffer)
                 for (int i = 0; i < n; ++i) dst[i] = (double) src[i];
             }
             processChunk (numCh, n);
+            if (soloOn)
+            {
+                // audition: band pass around the soloed band (0 dB at its frequency)
+                if (solo != lastSolo) { std::memset (soloZ, 0, sizeof (soloZ)); lastSolo = solo; }
+                const auto s = readBand (solo);
+                const double w = 2.0 * juce::MathConstants<double>::pi * juce::jlimit (10.0, fs * 0.45, s.freq) / fs;
+                const double alpha = std::sin (w) / (2.0 * juce::jlimit (0.3, 20.0, s.q));
+                const double a0 = 1.0 + alpha, b0 = alpha / a0, b2 = -alpha / a0, a1 = -2.0 * std::cos (w) / a0, a2 = (1.0 - alpha) / a0;
+                for (int c = 0; c < numCh; ++c)
+                {
+                    auto* d = work.getWritePointer (c);
+                    double z1 = soloZ[c][0], z2 = soloZ[c][1];
+                    for (int i = 0; i < n; ++i)
+                    {
+                        const double in = d[i], y = b0 * in + z1;
+                        z1 = -a1 * y + z2; z2 = b2 * in - a2 * y; d[i] = y;
+                    }
+                    soloZ[c][0] = z1; soloZ[c][1] = z2;
+                }
+            }
+            else lastSolo = -1;
+            if (pan != 0.0 || inv)
+            {
+                // balance pan (0 dB at centre) and polarity
+                const double s = inv ? -1.0 : 1.0;
+                const double gl = s * (pan > 0 ? 1.0 - pan : 1.0), gr = s * (pan < 0 ? 1.0 + pan : 1.0);
+                auto* l = work.getWritePointer (0);
+                for (int i = 0; i < n; ++i) l[i] *= gl;
+                if (numCh > 1) { auto* r = work.getWritePointer (1); for (int i = 0; i < n; ++i) r[i] *= gr; }
+            }
 
             // output gain, ramped across the chunk when it changes
             const double g0 = lastOutGain, g1 = targetGain;
@@ -192,6 +228,14 @@ void Processor::process (juce::AudioBuffer<T>& buffer)
             }
             lastOutGain = targetGain;
         }
+    }
+
+    // meters
+    for (int c = 0; c < numCh; ++c)
+    {
+        const float m = (float) buffer.getMagnitude (c, 0, total);
+        float prev = peak[(size_t) c].load();
+        while (m > prev && ! peak[(size_t) c].compare_exchange_weak (prev, m)) {}
     }
 
     // analyser: post

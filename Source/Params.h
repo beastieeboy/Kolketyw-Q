@@ -50,6 +50,8 @@ inline juce::String dynRel (int b)    { return band (b, "drel"); }
 inline const char* outGain   = "out_gain";
 inline const char* gainScale = "gain_scale";
 inline const char* bypass    = "bypass";
+inline const char* outPan    = "out_pan";
+inline const char* phaseInv  = "phase_inv";
 }
 
 // Frequency 10 Hz .. 30 kHz, logarithmic: f = 10 * 3000^raw
@@ -112,6 +114,9 @@ inline juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
     layout.add (std::make_unique<AudioParameterFloat> (ParameterID { id::gainScale, 1 }, "Gain Scale", NormalisableRange<float> (-200.0f, 200.0f), 100.0f,
                                                         AudioParameterFloatAttributes().withLabel ("%")));
     layout.add (std::make_unique<AudioParameterBool> (ParameterID { id::bypass, 1 }, "Bypass", false));
+    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { id::outPan, 1 }, "Output Pan", NormalisableRange<float> (-100.0f, 100.0f, 0.1f), 0.0f,
+                                                        AudioParameterFloatAttributes().withLabel ("%")));
+    layout.add (std::make_unique<AudioParameterBool> (ParameterID { id::phaseInv, 1 }, "Phase Invert", false));
     return layout;
 }
 } // namespace kq

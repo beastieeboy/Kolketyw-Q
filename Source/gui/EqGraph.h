@@ -25,8 +25,13 @@ public:
     int getSelected() const { return selected; }
     void setSelected (int b);
     std::function<void (int)> onSelectionChanged;
+    std::function<void (int)> onTogglePanel;      // chevron in the band bubble
+    std::function<void()> onUndo, onRedo;
+    /** Width reserved on the right for the dB / analyser scales (drawn by the graph itself). */
+    static constexpr int kScaleW = 74;
 
     void setDisplayRange (float db) { rangeDb = db; repaint(); }
+    void setPiano (bool on) { piano = on; repaint(); }
     float getDisplayRange() const { return rangeDb; }
     enum class AnalyserMode { Off, Post, PrePost };
     void setAnalyserMode (AnalyserMode m) { analyserMode = m; }
@@ -53,6 +58,39 @@ private:
     void showBandMenu (int b);
 
     void setParam (const juce::String& pid, float value);
+    float raw (const juce::String& pid) const { return proc.apvts.getRawParameterValue (pid)->load(); }
+
+    // band bubble (value read-out at the selected node)
+    struct Bubble { juce::Rectangle<float> box, power, freq, solo, close, gain, shape, q, more; bool below = false; };
+    Bubble bubbleFor (int b) const;
+    int bubbleBand() const;
+    enum class Field { None, Power, Freq, Solo, Close, Gain, Shape, Q, More };
+    Field hitBubble (juce::Point<float> p) const;
+    void paintBubble (juce::Graphics& g, int b);
+    void openEntry (int b, Field f);
+    void commitEntry();
+    bool applyText (int b, Field f, juce::String t);
+    void showShapeMenu (int b);
+    Field dragField = Field::None;
+    float fieldStart = 0;
+    juce::TextEditor entry;
+    std::unique_ptr<juce::KeyListener> entryKeys;
+    int entryBand = -1; Field entryField = Field::None;
+
+    // ghost node + creation
+    bool ghostVisible = false;
+    juce::Point<float> ghost;
+    bool pendingCreate = false, moved = false, altClick = false;
+    Shape shapeForPosition (juce::Point<float> p) const;
+
+    // scales and range button
+    juce::Rectangle<float> rangeButton() const;
+    juce::Rectangle<float> pianoButton() const;
+    bool piano = false;
+    float plotW() const { return (float) getWidth(); }
+    void copyBands();
+    void pasteBands();
+    void selectRange (int b);
     void beginGesture (int b);
     void endGesture (int b);
 
@@ -65,7 +103,7 @@ private:
     bool isSelected (int b) const { return b == selected || multi[(size_t) b]; }
     void clearMulti() { multi.fill (false); }
     float rangeDb = 12.0f;
-    AnalyserMode analyserMode = AnalyserMode::Post;
+    AnalyserMode analyserMode = AnalyserMode::PrePost;
 
     // drag state
     juce::Point<float> dragStart;

@@ -163,7 +163,7 @@ static void snapshot (const juce::String& path)
     float b0 = 0, b1 = 0, b2 = 0;
     std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
     auto* editor = dynamic_cast<Editor*> (ed.get());
-    editor->setSize (1000, 580);
+    editor->setSize (880, 640);
     for (int k = 0; k < 400; ++k)
     {
         for (int i = 0; i < 256; ++i)
