@@ -91,6 +91,9 @@ private:
     void copyBands();
     void pasteBands();
     void selectRange (int b);
+    int rangeDrag = -1;
+    juce::Point<float> rangeHandlePos (int b) const;
+    int hitRangeHandle (juce::Point<float> p) const;
     void beginGesture (int b);
     void endGesture (int b);
 

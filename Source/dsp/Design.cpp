@@ -74,14 +74,15 @@ Biquad bilinear (const AnalogSection& a, double fs)
 
 // From |P(e^jw)|^2 = P0*phi0 + P1*phi1 + P2*phi2 (phi0=cos^2(w/2), phi1=sin^2(w/2), phi2=4 phi0 phi1)
 // recover the minimum-phase quadratic p0 + p1 z^-1 + p2 z^-2.
-bool factorQuadratic (double P0, double P1, double P2, double& p0, double& p1, double& p2)
+bool factorQuadratic (double P0, double P1, double P2, double& p0, double& p1, double& p2, bool relaxed = false)
 {
-    if (P0 < 0.0) { if (P0 > -1e-14) P0 = 0.0; else return false; }
-    if (P1 < 0.0) { if (P1 > -1e-14) P1 = 0.0; else return false; }
+    // relaxed: project an infeasible solution onto the nearest feasible one (keeps the result continuous)
+    if (P0 < 0.0) { if (P0 > -1e-14 || relaxed) P0 = 0.0; else return false; }
+    if (P1 < 0.0) { if (P1 > -1e-14 || relaxed) P1 = 0.0; else return false; }
     const double s0 = std::sqrt (P0), s1 = std::sqrt (P1);
     const double W = 0.5 * (s0 + s1);
-    const double disc = W * W + P2;
-    if (disc < 0.0) return false;
+    double disc = W * W + P2;
+    if (disc < 0.0) { if (relaxed) disc = 0.0; else return false; }
     p0 = 0.5 * (W + std::sqrt (disc));
     p2 = W - p0;
     p1 = 0.5 * (s0 - s1);
@@ -305,7 +306,7 @@ double AnalogSection::magSq (double f) const
     return (nr * nr + ni * ni) / (dr * dr + di * di);
 }
 
-static bool matchBiquadPts (const AnalogSection& a, double fs, const std::array<double, 3>& interiorIn, Biquad& out)
+static bool matchBiquadPts (const AnalogSection& a, double fs, const std::array<double, 3>& interiorIn, Biquad& out, bool relaxed = false)
 {
     const double nyq = 0.5 * fs;
     std::array<double, 3> pts = interiorIn;
@@ -333,8 +334,8 @@ static bool matchBiquadPts (const AnalogSection& a, double fs, const std::array<
     if (! solve<5> (m, x)) { if (designDebug) std::printf ("  solve fail\n"); return false; }
     if (designDebug) std::printf ("  fc %.1f pts %.1f %.1f %.1f  B %.3g %.3g %.3g  A 1 %.3g %.3g\n", a.fc, pts[0], pts[1], pts[2], x[0], x[1], x[2], x[3], x[4]);
     double b0, b1, b2, a0, a1, a2;
-    if (! factorQuadratic (x[0], x[1], x[2], b0, b1, b2)) { if (designDebug) std::printf ("  num factor fail\n"); return false; }
-    if (! factorQuadratic (1.0, x[3], x[4], a0, a1, a2)) { if (designDebug) std::printf ("  den factor fail\n"); return false; }
+    if (! factorQuadratic (x[0], x[1], x[2], b0, b1, b2, false)) { if (designDebug) std::printf ("  num factor fail\n"); return false; }
+    if (! factorQuadratic (1.0, x[3], x[4], a0, a1, a2, relaxed)) { if (designDebug) std::printf ("  den factor fail\n"); return false; }
     // stability guard
     if (std::abs (a2 / a0) >= 1.0 || std::abs (a1 / a0) >= 1.0 + a2 / a0) return false;
     out = { b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0 };
@@ -383,6 +384,20 @@ Biquad matchBiquad (const AnalogSection& a, double fs, const std::array<double, 
             if (e < bestErr) { best = cand; bestErr = e; }
         }
     return best;
+}
+
+/** Continuous variant for shelves: one fixed point rule, no switching between candidates
+    (switching made the curve jump while dragging). Falls back only if the fit fails. */
+static Biquad matchBiquadSmooth (const AnalogSection& a, double fs, const std::array<double, 3>& pts)
+{
+    Biquad cand;
+    const double nyq = 0.5 * fs;
+    // saturate the points smoothly below Nyquist so they never crowd together
+    const double lim[3] = { nyq * 0.80, nyq * 0.90, nyq * 0.97 };
+    std::array<double, 3> sp;
+    for (int i = 0; i < 3; ++i) sp[(size_t) i] = pts[(size_t) i] / (1.0 + pts[(size_t) i] / lim[i]);
+    if (matchBiquadPts (a, fs, sp, cand, true)) return cand;
+    return matchBiquad (a, fs, pts);
 }
 
 static Biquad matchFirstOrderAt (const AnalogSection& a, double fs, double fi)
@@ -434,9 +449,11 @@ SectionList designBand (const BandSettings& b, double fs)
     }
     Plan p = makePlan (b);
     SmallVec<Biquad> digital;
+    const bool smoothShelf = b.shape == Shape::LowShelf || b.shape == Shape::HighShelf || b.shape == Shape::TiltShelf;
     for (size_t i = 0; i < p.sections.size(); ++i)
         digital.push_back (p.sections[i].firstOrder() ? matchFirstOrder (p.sections[i], fs, p.points[i][0])
-                                                      : matchBiquad (p.sections[i], fs, p.points[i]));
+                                                      : smoothShelf ? matchBiquadSmooth (p.sections[i], fs, p.points[i])
+                                                                    : matchBiquad (p.sections[i], fs, p.points[i]));
     // combine pairs of first-order sections into one biquad to save CPU
     SmallVec<Biquad> merged;
     const Biquad* pendingFirst = nullptr;
