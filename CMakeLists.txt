@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(KolektywQ VERSION 0.3.0)
+project(KolektywQ VERSION 0.3.3)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -51,7 +51,7 @@ set(KQ_SOURCES
 
 target_sources(KolektywQ PRIVATE ${KQ_SOURCES})
 
-target_compile_definitions(KolektywQ PUBLIC
+target_compile_definitions(KolektywQ PUBLIC KQ_VERSION="${PROJECT_VERSION}"
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0
     JUCE_VST3_CAN_REPLACE_VST2=0
@@ -66,7 +66,7 @@ if(KQ_BUILD_TESTS)
     target_sources(KQTests PRIVATE tests/Tests.cpp ${KQ_SOURCES})
     target_include_directories(KQTests PRIVATE Source)
     target_compile_definitions(KQTests PRIVATE
-        JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 KQ_TESTS=1 JucePlugin_Name="Kolektyw Q"
+        JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 KQ_TESTS=1 KQ_VERSION="${PROJECT_VERSION}" JucePlugin_Name="Kolektyw Q"
         JucePlugin_IsSynth=0 JucePlugin_WantsMidiInput=0 JucePlugin_ProducesMidiOutput=0
         JucePlugin_IsMidiEffect=0 JucePlugin_EditorRequiresKeyboardFocus=1)
     target_link_libraries(KQTests PRIVATE

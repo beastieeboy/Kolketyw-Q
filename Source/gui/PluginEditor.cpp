@@ -233,6 +233,10 @@ void Editor::paint (juce::Graphics& g)
     g.fillPath (plate);
     g.setColour (theme::gold.withAlpha (0.18f));
     g.drawHorizontalLine (kTop - 1, 0, (float) getWidth());
+    // version next to the logo
+    g.setColour (theme::gold.withAlpha (0.75f));
+    g.setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::bold)));
+    g.drawText ("v" KQ_VERSION, juce::Rectangle<int> (logo.getRight() - 62, 0, 60, kTop), juce::Justification::centredRight);
 
     auto bottom = getLocalBounds().removeFromBottom (kBottom).toFloat();
     g.setColour (juce::Colour (0xff15161b));
@@ -405,7 +409,7 @@ void Editor::loadPreset (int index)
 void Editor::showHelp()
 {
     juce::PopupMenu m;
-    m.addSectionHeader ("Kolektyw Q 0.3");
+    m.addSectionHeader ("Kolektyw Q v" KQ_VERSION);
     const char* lines[] = {
         "Click empty space: new band (Alt: dynamic)",
         "Double-click empty space: new band",
