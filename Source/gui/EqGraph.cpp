@@ -277,10 +277,10 @@ juce::Point<float> EqGraph::nodePos (int b) const
     const auto s = proc.readBand (b);
     const float x = xForFreq (juce::jlimit (kFMin, kFMax, s.freq));
     float y;
-    if (shapeHasGain (s.shape)) y = yForDb (raw (id::gain (b)));
-    else if (s.shape == Shape::LowCut || s.shape == Shape::HighCut)
-        y = yForDb (analogMagnitudeDb (s, s.freq));   // level of the analog prototype at f0 (rises with Q)
-    else y = yForDb (0);
+    const bool shelf = s.shape == Shape::LowShelf || s.shape == Shape::HighShelf || s.shape == Shape::TiltShelf;
+    if (shelf) y = yForDb (raw (id::gain (b)) * 0.5);      // shelf node sits on the curve at half gain (as in Pro-Q 4)
+    else if (shapeHasGain (s.shape)) y = yForDb (raw (id::gain (b)));
+    else y = yForDb (0);                                     // cuts, notch, band pass, all pass: 0 dB
     return { x, juce::jlimit (kNodeR, (float) getHeight() - kNodeR, y) };
 }
 
@@ -331,9 +331,11 @@ void EqGraph::setSelected (int b)
 
 Shape EqGraph::shapeForPosition (juce::Point<float> p) const
 {
+    // measured in Pro-Q 4: below the lowest scale line = cut, edges = shelves, middle = bell
     const double f = freqForX (p.x);
-    if (f < 40.0) return Shape::LowShelf;
-    if (f > 12000.0) return Shape::HighShelf;
+    if (dbForY (p.y) < -rangeDb) return f < 3000.0 ? Shape::LowCut : Shape::HighCut;
+    if (f <= 42.0) return Shape::LowShelf;
+    if (f >= 10000.0) return Shape::HighShelf;
     return Shape::Bell;
 }
 
@@ -341,12 +343,23 @@ void EqGraph::createBandAt (juce::Point<float> p)
 {
     const int b = firstFreeBand();
     if (b < 0) return;
-    const double f = juce::jlimit (kFMin, kFMax, freqForX (p.x));
+    const double fc = juce::jlimit (kFMin, kFMax, freqForX (p.x));
+    const double db = juce::jlimit (-30.0, 30.0, dbForY (p.y));
     const Shape shape = shapeForPosition (p);
+    double f = fc;
+    if (shape == Shape::LowShelf) f = fc * 2.0;          // shelf f0 = 2 x click (node sits at half gain)
+    else if (shape == Shape::HighShelf) f = fc * 0.5;
+    else if (shape == Shape::LowCut || shape == Shape::HighCut)
+    {
+        // 12 dB/oct, Q 1: choose f0 so that the curve passes through the clicked point
+        const double k = std::pow (juce::jmax (1e-6, std::pow (10.0, -dbForY (p.y) / 10.0) - 1.0), 0.25);
+        f = shape == Shape::LowCut ? fc * k : fc / k;
+    }
+    f = juce::jlimit (kFMin, kFMax, f);
     const bool dyn = juce::ModifierKeys::currentModifiers.isAltDown();
     for (auto& [pid, v] : std::initializer_list<std::pair<juce::String, float>> {
              { id::shape (b), (float) (int) shape }, { id::freq (b), (float) f },
-             { id::gain (b), shapeHasGain (shape) ? (float) juce::jlimit (-30.0, 30.0, dbForY (p.y)) : 0.0f },
+             { id::gain (b), shapeHasGain (shape) ? (float) db : 0.0f },
              { id::q (b), 1.0f }, { id::slope (b), 12.0f }, { id::placement (b), 0.0f },
              { id::dynOn (b), dyn ? 1.0f : 0.0f },
              { id::enabled (b), 1.0f }, { id::used (b), 1.0f } })
@@ -793,7 +806,8 @@ void EqGraph::mouseDrag (const juce::MouseEvent& e)
     {
         if (shapeHasGain (s.shape))
         {
-            accGain -= dy / (getHeight() * 0.45) * rangeDb;
+            const bool shelf = s.shape == Shape::LowShelf || s.shape == Shape::HighShelf || s.shape == Shape::TiltShelf;
+            accGain -= dy / (getHeight() * 0.45) * rangeDb * (shelf ? 2.0 : 1.0);
             setParam (id::gain (b), (float) juce::jlimit (-30.0, 30.0, accGain));
             for (int k = 0; k < kNumBands; ++k)
                 if (k != b && multi[(size_t) k])
