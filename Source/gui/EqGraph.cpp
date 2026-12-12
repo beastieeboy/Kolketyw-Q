@@ -228,6 +228,7 @@ void EqGraph::timerCallback()
         while (proc.postFifo.pull (tmp, 4096) > 0) {}
     }
     computeCurves();
+    if (onFrame) onFrame();
     repaint();
 }
 
@@ -339,13 +340,13 @@ Shape EqGraph::shapeForPosition (juce::Point<float> p) const
     return Shape::Bell;
 }
 
-void EqGraph::createBandAt (juce::Point<float> p)
+void EqGraph::createBandAt (juce::Point<float> p, int forced)
 {
     const int b = firstFreeBand();
     if (b < 0) return;
     const double fc = juce::jlimit (kFMin, kFMax, freqForX (p.x));
     const double db = juce::jlimit (-30.0, 30.0, dbForY (p.y));
-    const Shape shape = shapeForPosition (p);
+    const Shape shape = forced >= 0 ? (Shape) forced : shapeForPosition (p);
     double f = fc;
     if (shape == Shape::LowShelf) f = fc * 2.0;          // shelf f0 = 2 x click (node sits at half gain)
     else if (shape == Shape::HighShelf) f = fc * 0.5;
@@ -427,9 +428,10 @@ void EqGraph::showBandMenu (int b)
 
 int EqGraph::bubbleBand() const
 {
-    if (selected < 0 || ! bandUsed[(size_t) selected] || rubber || dragging >= 0 || rangeDrag >= 0) return -1;
-    for (int k = 0; k < kNumBands; ++k) if (k != selected && multi[(size_t) k]) return -1;
-    return selected;
+    // as measured in Pro-Q 4: the small bubble belongs to the hovered node and travels with it while dragging
+    if (rubber || rangeDrag >= 0) return -1;
+    int b = dragging >= 0 ? dragging : dragField != Field::None ? fieldBand : bubbleOwner;
+    return (b >= 0 && bandUsed[(size_t) b]) ? b : -1;
 }
 
 EqGraph::Bubble EqGraph::bubbleFor (int b) const
@@ -660,6 +662,14 @@ juce::Rectangle<float> EqGraph::pianoButton() const
 void EqGraph::mouseMove (const juce::MouseEvent& e)
 {
     const int h = hitNode (e.position);
+    if (h >= 0) bubbleOwner = h;
+    else if (bubbleOwner >= 0)
+    {
+        const auto u = bubbleFor (bubbleOwner);
+        const auto n = nodePos (bubbleOwner);
+        const auto bridge = juce::Rectangle<float> (n, u.box.getCentre()).expanded (12.0f);
+        if (! u.box.expanded (6.0f).contains (e.position) && ! bridge.contains (e.position)) bubbleOwner = -1;
+    }
     const auto f = hitBubble (e.position);
     if (hitRangeHandle (e.position) >= 0) { setMouseCursor (juce::MouseCursor::UpDownResizeCursor); ghostVisible = false; repaint(); return; }
     if (h != hover) hover = h;
@@ -668,14 +678,15 @@ void EqGraph::mouseMove (const juce::MouseEvent& e)
     const int cx = juce::jlimit (0, juce::jmax (0, (int) totalDb.size() - 1), (int) e.position.x);
     const bool onCurve = ! totalDb.empty() && std::abs (e.position.y - yForDb (totalDb[(size_t) cx])) < 8.0f;
     ghostVisible = h < 0 && ! overUi && (selected < 0 || onCurve) && firstFreeBand() >= 0;
-    ghost = e.position;
+    ghost = onCurve ? juce::Point<float> (e.position.x, yForDb (totalDb[(size_t) cx])) : e.position;
+    ghostOnCurve = onCurve;
     if (f == Field::Freq || f == Field::Gain || f == Field::Q) setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
     else if (f != Field::None || overUi) setMouseCursor (juce::MouseCursor::PointingHandCursor);
     else setMouseCursor (h >= 0 ? juce::MouseCursor::DraggingHandCursor : juce::MouseCursor::NormalCursor);
     repaint();
 }
 
-void EqGraph::mouseExit (const juce::MouseEvent&) { hover = -1; ghostVisible = false; repaint(); }
+void EqGraph::mouseExit (const juce::MouseEvent&) { hover = -1; ghostVisible = false; if (dragging < 0 && ! entry.isVisible()) bubbleOwner = -1; repaint(); }
 
 void EqGraph::mouseDown (const juce::MouseEvent& e)
 {
@@ -698,14 +709,16 @@ void EqGraph::mouseDown (const juce::MouseEvent& e)
     // bubble
     if (const auto f = hitBubble (e.position); f != Field::None)
     {
-        const int b = selected;
+        const int b = bubbleBand();
+        fieldBand = b;
+        if (f != Field::Close) { if (! isSelected (b)) clearMulti(); setSelected (b); }
         switch (f)
         {
             case Field::Power: setParam (id::enabled (b), proc.bandActive (b) ? 0.0f : 1.0f); break;
             case Field::Solo:  proc.soloBand.store (proc.soloBand.load() == b ? -1 : b); break;
             case Field::Close: setParam (id::used (b), 0.0f); if (proc.soloBand.load() == b) proc.soloBand.store (-1); setSelected (-1); break;
             case Field::Shape: showShapeMenu (b); break;
-            case Field::More:  if (onTogglePanel) onTogglePanel (b); break;
+            case Field::More:  showBandMenu (b); break;
             case Field::Freq: case Field::Gain: case Field::Q:
             {
                 dragField = f;
@@ -741,8 +754,13 @@ void EqGraph::mouseDown (const juce::MouseEvent& e)
         const int cx = juce::jlimit (0, juce::jmax (0, (int) totalDb.size() - 1), (int) e.position.x);
         const bool onCurve = ! totalDb.empty() && std::abs (e.position.y - yForDb (totalDb[(size_t) cx])) < 8.0f;
         if (! e.mods.isShiftDown() && ! e.mods.isCommandDown()) { clearMulti(); setSelected (-1); }
-        // click on the curve always adds a band; elsewhere only when nothing was selected
-        pendingCreate = (onCurve || ! hadSelection) && ! e.mods.isShiftDown() && ! e.mods.isCommandDown();
+        if (onCurve && ! e.mods.isShiftDown() && ! e.mods.isCommandDown() && firstFreeBand() >= 0)
+        {
+            curveCreate = true;            // press on the curve + drag = new bell dragged along (Pro-Q 4)
+            return;
+        }
+        // click in empty space adds a band only when nothing was selected
+        pendingCreate = ! hadSelection && ! e.mods.isShiftDown() && ! e.mods.isCommandDown();
         rubber = true;
         rubberRect = juce::Rectangle<float> (e.position, e.position);
         return;
@@ -759,15 +777,21 @@ void EqGraph::mouseDown (const juce::MouseEvent& e)
     if (e.mods.isShiftDown() && ! e.mods.isAltDown()) { selectRange (b); setSelected (b); }
     else if (! isSelected (b)) clearMulti();
     setSelected (b);
+    startNodeDrag (b, e.position);
+}
+
+void EqGraph::startNodeDrag (int b, juce::Point<float> pos)
+{
     dragging = b;
+    bubbleOwner = b;
     for (int k = 0; k < kNumBands; ++k)
     {
         mFreq0[(size_t) k] = raw (id::freq (k));
         mGain0[(size_t) k] = raw (id::gain (k));
         if (multi[(size_t) k] && k != b) beginGesture (k);
     }
-    dragStart = e.position;
-    lastDragX = e.position.x; lastDragY = e.position.y;
+    dragStart = pos;
+    lastDragX = pos.x; lastDragY = pos.y;
     const auto s = proc.readBand (b);
     dragFreq0 = s.freq;
     dragGain0 = raw (id::gain (b));
@@ -779,9 +803,16 @@ void EqGraph::mouseDown (const juce::MouseEvent& e)
 void EqGraph::mouseDrag (const juce::MouseEvent& e)
 {
     if (e.getDistanceFromDragStart() > 3) moved = true;
-    if (dragField != Field::None && selected >= 0)
+    if (curveCreate)
     {
-        const int b = selected;
+        if (! moved) return;
+        curveCreate = false;
+        createBandAt (e.mouseDownPosition, (int) Shape::Bell);
+        if (selected >= 0) startNodeDrag (selected, e.mouseDownPosition);
+    }
+    if (dragField != Field::None && fieldBand >= 0)
+    {
+        const int b = fieldBand;
         const float fine = e.mods.isShiftDown() ? 0.1f : 1.0f;
         const float dy = (float) -e.getDistanceFromDragStartY() * fine;
         const auto s = proc.readBand (b);
@@ -866,6 +897,7 @@ void EqGraph::mouseDrag (const juce::MouseEvent& e)
 
 void EqGraph::mouseUp (const juce::MouseEvent& e)
 {
+    curveCreate = false;
     if (rangeDrag >= 0)
     {
         if (auto* prm = proc.apvts.getParameter (id::dynRange (rangeDrag))) prm->endChangeGesture();
@@ -875,10 +907,10 @@ void EqGraph::mouseUp (const juce::MouseEvent& e)
     }
     if (dragField != Field::None)
     {
-        if (selected >= 0)
+        if (fieldBand >= 0)
         {
-            endGesture (selected);
-            if (shapeHasSlope (proc.readBand (selected).shape)) if (auto* prm = proc.apvts.getParameter (id::slope (selected))) prm->endChangeGesture();
+            endGesture (fieldBand);
+            if (shapeHasSlope (proc.readBand (fieldBand).shape)) if (auto* prm = proc.apvts.getParameter (id::slope (fieldBand))) prm->endChangeGesture();
         }
         dragField = Field::None;
         return;
@@ -911,7 +943,7 @@ void EqGraph::mouseDoubleClick (const juce::MouseEvent& e)
 {
     if (const auto f = hitBubble (e.position); f == Field::Freq || f == Field::Gain || f == Field::Q)
     {
-        openEntry (selected, f);
+        openEntry (bubbleBand(), f);
         return;
     }
     if (rangeButton().contains (e.position) || pianoButton().contains (e.position)) return;
@@ -1073,6 +1105,20 @@ void EqGraph::paint (juce::Graphics& g)
         if (bandDyn[(size_t) b])
         {
             auto pr = curvePath (bandRangeDb[(size_t) b]);
+            {
+                // fill the area between the static curve and the dynamic-range curve
+                juce::Path area;
+                const auto& vs = bandDb[(size_t) b]; const auto& vr = bandRangeDb[(size_t) b];
+                for (size_t x = 0; x < vr.size(); ++x)
+                {
+                    const float y = juce::jlimit (-50.0f, h + 50.0f, yForDb (vr[x]));
+                    if (x == 0) area.startNewSubPath (0, y); else area.lineTo ((float) x, y);
+                }
+                for (size_t x = vs.size(); x-- > 0;) area.lineTo ((float) x, juce::jlimit (-50.0f, h + 50.0f, yForDb (vs[x])));
+                area.closeSubPath();
+                g.setColour (col.withAlpha (0.16f));
+                g.fillPath (area);
+            }
             const float dashes[] = { 4.0f, 3.0f };
             juce::Path dashed;
             juce::PathStrokeType (1.0f).createDashedStroke (dashed, pr, dashes, 2);
@@ -1172,6 +1218,9 @@ void EqGraph::paint (juce::Graphics& g)
         g.fillEllipse (juce::Rectangle<float> (kNodeR * 2, kNodeR * 2).withCentre (ghost));
         g.setColour (col.withAlpha (0.6f));
         g.drawEllipse (juce::Rectangle<float> (kNodeR * 2, kNodeR * 2).withCentre (ghost), 1.0f);
+        const int sh = ghostOnCurve ? (int) Shape::Bell : (int) shapeForPosition (ghost);
+        g.setColour (theme::textBright.withAlpha (0.8f));
+        g.strokePath (icon::shape (sh, { ghost.x - 9, ghost.y - 24, 18, 14 }), juce::PathStrokeType (1.2f));
     }
 
     if (rubber && moved)
@@ -1238,7 +1287,7 @@ void EqGraph::paint (juce::Graphics& g)
         g.strokePath (icon::piano (pb), juce::PathStrokeType (1.1f));
     }
 
-    if (selected >= 0 && bandUsed[(size_t) selected] && shapeHasDynamics (proc.readBand (selected).shape) && (bubbleBand() >= 0 || rangeDrag >= 0))
+    if (selected >= 0 && bandUsed[(size_t) selected] && shapeHasDynamics (proc.readBand (selected).shape) && ! rubber)
     {
         const auto hp = rangeHandlePos (selected), n = nodePos (selected);
         const auto col = theme::bandColour (selected);
@@ -1246,8 +1295,8 @@ void EqGraph::paint (juce::Graphics& g)
         const bool hot = rangeDrag >= 0 || hp.getDistanceFrom (getMouseXYRelative().toFloat()) < 7.0f;
         if (on) { g.setColour (col.withAlpha (0.6f)); g.drawLine (n.x, n.y, hp.x, hp.y, 1.0f); }
         juce::Path d;
-        d.addTriangle (hp.x - 5, hp.y, hp.x + 5, hp.y, hp.x, hp.y + (hp.y < n.y ? -6.0f : 6.0f));
-        d.addRectangle (hp.x - 5, hp.y - 1, 10, 2);
+        d.addTriangle (hp.x - 4.5f, hp.y - 1.5f, hp.x + 4.5f, hp.y - 1.5f, hp.x, hp.y - 7.0f);
+        d.addTriangle (hp.x - 4.5f, hp.y + 1.5f, hp.x + 4.5f, hp.y + 1.5f, hp.x, hp.y + 7.0f);
         g.setColour (col.withAlpha (hot ? 1.0f : on ? 0.85f : 0.45f));
         g.fillPath (d);
         if (hot)
@@ -1260,27 +1309,5 @@ void EqGraph::paint (juce::Graphics& g)
         }
     }
     if (const int bb = bubbleBand(); bb >= 0) paintBubble (g, bb);
-    else
-    {
-        // compact read-out while hovering another node
-        const int info = dragging >= 0 ? dragging : hover;
-        if (info >= 0)
-        {
-            const auto s = proc.readBand (info);
-            const auto pos = nodePos (info);
-            juce::String t = fmtFreq (s.freq);
-            if (shapeHasGain (s.shape)) t << "   " << fmtGain (raw (id::gain (info)));
-            t << "   Q " << fmtQ (s.q);
-            auto r = juce::Rectangle<float> (0, 0, 200, 22).withCentre ({ pos.x, pos.y - 24 });
-            r = r.constrainedWithin (bounds.reduced (4));
-            g.setColour (juce::Colour (0xf0202228));
-            g.fillRoundedRectangle (r, 5);
-            g.setColour (juce::Colour (0xff3a3d46));
-            g.drawRoundedRectangle (r, 5, 1);
-            g.setColour (theme::textBright);
-            g.setFont (juce::Font (juce::FontOptions (12.5f)));
-            g.drawText (t, r, juce::Justification::centred);
-        }
-    }
 }
 } // namespace kq

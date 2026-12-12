@@ -106,9 +106,15 @@ Editor::Editor (Processor& p) : AudioProcessorEditor (p), proc (p), graph (p), p
     addChildComponent (panel);
     addChildComponent (outPanel);
 
+    // bottom band panel follows the selected band (as in Pro-Q 4)
     graph.onSelectionChanged = [this] (int b)
     {
-        if (b != panelBand) { panelBand = -1; panel.setBand (-1); }
+        if (b != panelBand) { panelBand = b; panel.setBand (b); layoutPanel(); }
+    };
+    graph.onFrame = [this]
+    {
+        if (panelBand >= 0 && proc.apvts.getRawParameterValue (id::used (panelBand))->load() < 0.5f) { panelBand = -1; panel.setBand (-1); }
+        if (panelBand >= 0) layoutPanel();
     };
     graph.onTogglePanel = [this] (int b)
     {
@@ -303,8 +309,11 @@ void Editor::resized()
 void Editor::layoutPanel()
 {
     const auto g = graph.getBounds();
-    const int w = juce::jmin (640, g.getWidth() - 20), h = BandPanel::kHeight;
-    panel.setBounds (g.getCentreX() - w / 2, g.getBottom() - h - 30, w, h);
+    const int w = juce::jmin (640, g.getWidth() - EqGraph::kScaleW - 12), h = BandPanel::kHeight;
+    const int cx = panelBand >= 0 ? g.getX() + (int) graph.nodeX (panelBand) : g.getCentreX();
+    const int x = juce::jlimit (g.getX() + 6, g.getRight() - EqGraph::kScaleW - w, cx - w / 2);
+    const juce::Rectangle<int> r (x, g.getBottom() - h - 26, w, h);
+    if (panel.getBounds() != r) panel.setBounds (r);
 }
 
 // ---------------------------------------------------------------- state / undo / A-B / presets

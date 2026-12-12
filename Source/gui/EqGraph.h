@@ -27,6 +27,8 @@ public:
     std::function<void (int)> onSelectionChanged;
     std::function<void (int)> onTogglePanel;      // chevron in the band bubble
     std::function<void()> onUndo, onRedo;
+    std::function<void()> onFrame;            // called every display frame (panel follows the node)
+    float nodeX (int b) const { return nodePos (b).x; }
     /** Width reserved on the right for the dB / analyser scales (drawn by the graph itself). */
     static constexpr int kScaleW = 74;
 
@@ -54,7 +56,10 @@ private:
     juce::Point<float> nodePos (int b) const;
     int hitNode (juce::Point<float> p) const;
     int firstFreeBand() const;
-    void createBandAt (juce::Point<float> p);
+    void createBandAt (juce::Point<float> p, int forcedShape = -1);
+    void startNodeDrag (int b, juce::Point<float> pos);
+    int bubbleOwner = -1, fieldBand = -1;
+    bool curveCreate = false, ghostOnCurve = false;
     void showBandMenu (int b);
 
     void setParam (const juce::String& pid, float value);
