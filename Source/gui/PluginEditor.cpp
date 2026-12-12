@@ -115,6 +115,10 @@ Editor::Editor (Processor& p) : AudioProcessorEditor (p), proc (p), graph (p), p
     {
         if (panelBand >= 0 && proc.apvts.getRawParameterValue (id::used (panelBand))->load() < 0.5f) { panelBand = -1; panel.setBand (-1); }
         if (panelBand >= 0) layoutPanel();
+        // band panel is see-through while the cursor is elsewhere, solid under the cursor
+        const bool over = panel.isVisible() && (panel.getBounds().contains (getMouseXYRelative()) || panel.isMouseButtonDown (true));
+        const float target = over ? 1.0f : 0.4f, a = panel.getAlpha();
+        if (std::abs (a - target) > 0.005f) panel.setAlpha (a + (target - a) * 0.25f);
     };
     graph.onTogglePanel = [this] (int b)
     {

@@ -58,7 +58,8 @@ private:
     int firstFreeBand() const;
     void createBandAt (juce::Point<float> p, int forcedShape = -1);
     void startNodeDrag (int b, juce::Point<float> pos);
-    int bubbleOwner = -1, fieldBand = -1;
+    int bubbleOwner = -1, fieldBand = -1, fadeBand = -1;
+    float bubbleAlpha = 0.0f;
     bool curveCreate = false, ghostOnCurve = false;
     void showBandMenu (int b);
 

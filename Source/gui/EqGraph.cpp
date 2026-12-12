@@ -228,6 +228,7 @@ void EqGraph::timerCallback()
         while (proc.postFifo.pull (tmp, 4096) > 0) {}
     }
     computeCurves();
+    if (bubbleBand() < 0 && bubbleAlpha > 0.0f) bubbleAlpha = juce::jmax (0.0f, bubbleAlpha - 0.07f);
     if (onFrame) onFrame();
     repaint();
 }
@@ -1308,6 +1309,13 @@ void EqGraph::paint (juce::Graphics& g)
                         juce::Rectangle<float> (hp.x + 8, hp.y - 8, 110, 16), juce::Justification::left);
         }
     }
-    if (const int bb = bubbleBand(); bb >= 0) paintBubble (g, bb);
+    // bubble fades out after the cursor leaves the node (Pro-Q 4)
+    if (const int bb = bubbleBand(); bb >= 0) { fadeBand = bb; bubbleAlpha = 1.0f; }
+    if (fadeBand >= 0 && bandUsed[(size_t) fadeBand] && bubbleAlpha > 0.01f)
+    {
+        g.beginTransparencyLayer (bubbleAlpha);
+        paintBubble (g, fadeBand);
+        g.endTransparencyLayer();
+    }
 }
 } // namespace kq

@@ -400,6 +400,33 @@ static Biquad matchBiquadSmooth (const AnalogSection& a, double fs, const std::a
     return matchBiquad (a, fs, pts);
 }
 
+/** Matched peaking EQ (M. Vicanek, "Matched Second Order Digital Filters", 2016): poles by impulse
+    invariance, numerator matched at DC, at f0 and in curvature at f0. Closed form, continuous everywhere,
+    used for bells high in the spectrum where the 5-point fit becomes ill-conditioned. */
+static Biquad vicanekBell (double f0, double gainDb, double qe, double fs)
+{
+    const double w0 = 2.0 * kPi * std::min (f0, fs * 0.4999) / fs;
+    const double A = std::pow (10.0, gainDb / 40.0), G = A * A;
+    const double zeta = 1.0 / (2.0 * A * qe);
+    double a1;
+    if (zeta <= 1.0) a1 = -2.0 * std::exp (-zeta * w0) * std::cos (std::sqrt (1.0 - zeta * zeta) * w0);
+    else             a1 = -2.0 * std::exp (-zeta * w0) * std::cosh (std::sqrt (zeta * zeta - 1.0) * w0);
+    const double a2 = std::exp (-2.0 * zeta * w0);
+    const double A0 = (1.0 + a1 + a2) * (1.0 + a1 + a2), A1 = (1.0 - a1 + a2) * (1.0 - a1 + a2), A2 = -4.0 * a2;
+    const double s2 = std::sin (0.5 * w0); const double p1 = s2 * s2, p0 = 1.0 - p1, p2 = 4.0 * p0 * p1;
+    const double R1 = (A0 * p0 + A1 * p1 + A2 * p2) * G * G;
+    const double R2 = (-A0 + A1 + 4.0 * (p0 - p1) * A2) * G * G;
+    const double B0 = A0;
+    const double B2 = (R1 - R2 * p1 - B0) / (4.0 * p1 * p1);
+    const double B1 = std::max (0.0, R2 + B0 + 4.0 * (p1 - p0) * B2);
+    const double sB0 = std::sqrt (B0), sB1 = std::sqrt (B1);
+    const double W = 0.5 * (sB0 + sB1);
+    const double b0 = 0.5 * (W + std::sqrt (std::max (0.0, W * W + B2)));
+    const double b1 = 0.5 * (sB0 - sB1);
+    const double b2 = -B2 / (4.0 * b0);
+    return { b0, b1, b2, a1, a2 };
+}
+
 static Biquad matchFirstOrderAt (const AnalogSection& a, double fs, double fi)
 {
     const double nyq = 0.5 * fs;
@@ -449,11 +476,20 @@ SectionList designBand (const BandSettings& b, double fs)
     }
     Plan p = makePlan (b);
     SmallVec<Biquad> digital;
-    const bool smoothShelf = b.shape == Shape::LowShelf || b.shape == Shape::HighShelf || b.shape == Shape::TiltShelf;
+    const bool smoothShelf = b.shape == Shape::LowShelf || b.shape == Shape::HighShelf || b.shape == Shape::TiltShelf || b.shape == Shape::Bell;
     for (size_t i = 0; i < p.sections.size(); ++i)
         digital.push_back (p.sections[i].firstOrder() ? matchFirstOrder (p.sections[i], fs, p.points[i][0])
                                                       : smoothShelf ? matchBiquadSmooth (p.sections[i], fs, p.points[i])
                                                                     : matchBiquad (p.sections[i], fs, p.points[i]));
+    if (b.shape == Shape::Bell && digital.size() == 1 && b.freq > 2000.0)
+    {
+        // high bells: closed-form matched design, blended in between 2 and 4 kHz so nothing jumps
+        const Biquad v = vicanekBell (b.freq, b.gainDb, b.q / kSqrt2, fs);
+        const double t = std::clamp (std::log2 (b.freq / 2000.0), 0.0, 1.0);
+        Biquad& d = digital[0];
+        d.b0 += t * (v.b0 - d.b0); d.b1 += t * (v.b1 - d.b1); d.b2 += t * (v.b2 - d.b2);
+        d.a1 += t * (v.a1 - d.a1); d.a2 += t * (v.a2 - d.a2);
+    }
     // combine pairs of first-order sections into one biquad to save CPU
     SmallVec<Biquad> merged;
     const Biquad* pendingFirst = nullptr;

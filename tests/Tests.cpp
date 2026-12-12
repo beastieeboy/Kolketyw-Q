@@ -187,13 +187,16 @@ static void snapshot (const juce::String& path)
 }
 
 namespace kq { extern bool designDebug; }
+#ifndef SHAPES
+#define SHAPES 0
+#endif
 static void scan()
 {
   const double fs=48000;
   double worst=0; double wf=0,wg=0,wq=0,wx=0;
   for (double q : {0.3,0.5,0.707,1.0})
   for (double f=20; f<std::atof(getenv("FMAX")?getenv("FMAX"):"22000"); f*=1.02)
-  for (int sh : {1,3}) {
+  for (int sh : {SHAPES}) {
     double prev[40]; bool have=false;
     for (double g=-30; g<=30; g+=0.25){ if (std::abs(g)<1.01) { have=false; continue; }
       BandSettings s; s.shape=(Shape)sh; s.freq=f; s.gainDb=g; s.q=q; s.slope=12;
@@ -208,7 +211,7 @@ static void scan()
   printf("worst step %.3f dB per 0.25 dB gain step at f0=%.0f g=%.2f q=%.2f probe %.0f\n",worst,wf,wg,wq,wx);
   // freq sweep continuity
   worst=0;
-  for (double q : {0.3,0.5,0.707,1.0}) for(int sh:{1,3}) for (double g:{-12.0,-6.0,6.0,12.0}){
+  for (double q : {0.3,0.5,0.707,1.0}) for(int sh:{SHAPES}) for (double g:{-12.0,-6.0,6.0,12.0}){
     double prev[40]; bool have=false;
     for (double f=20; f<std::atof(getenv("FMAX")?getenv("FMAX"):"22000"); f*=1.005){
       BandSettings s; s.shape=(Shape)sh; s.freq=f; s.gainDb=g; s.q=q; s.slope=12;
